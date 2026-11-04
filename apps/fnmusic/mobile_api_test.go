@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -180,4 +182,115 @@ func TestMobileAPI(t *testing.T) {
 		}
 	})
 	fmt.Println("mobile api smoke ok")
+}
+
+// startFakeCoverUpstream 在临时 unix socket 上起一个假的上游封面接收端：
+// 解析 multipart 的 file 字段，把收到的字节回报到 last 指针，并返回 {coverId}。
+func startFakeCoverUpstream(t *testing.T, last *[]byte) (string, func()) {
+	t.Helper()
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "cover.socket")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/music/api/v1/static/cover/playlist", func(w http.ResponseWriter, r *http.Request) {
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, `{"code":400,"msg":"no file"}`, http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		b, _ := io.ReadAll(f)
+		*last = b
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"coverId":"cv-1"}}`)
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	return sock, func() { _ = srv.Shutdown(context.Background()); _ = ln.Close() }
+}
+
+// TestCoverPlaylistUpload 覆盖两种客户端：
+//   - App（Capacitor 原生通道会把文件正文变成 base64，前端改为手工拼 multipart + base64 标记）；
+//   - Web（浏览器原生 multipart，正文就是图片字节）。
+//
+// 两者经本层处理后，上游都必须拿到原始图片字节。
+func TestCoverPlaylistUpload(t *testing.T) {
+	img := []byte("\x89PNG\r\n\x1a\n mobile cover bytes \xff\xfe")
+	base := mobileAPIPrefix + "/api/v1"
+
+	t.Run("App-手工multipart带base64标记", func(t *testing.T) {
+		var got []byte
+		sock, cleanup := startFakeCoverUpstream(t, &got)
+		defer cleanup()
+		h := mobileAPIHandler(newUpstreamTransport(sock))
+
+		boundary := "----TrimMusicabc123"
+		body := "--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=\"file\"; filename=\"cover.png\"\r\n" +
+			"Content-Type: image/png\r\n" +
+			"Content-Transfer-Encoding: base64\r\n" +
+			"\r\n" + base64.StdEncoding.EncodeToString(img) + "\r\n--" + boundary + "--\r\n"
+
+		req := httptest.NewRequest("POST", base+"/media/cover/playlist/upload", strings.NewReader(body))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+		req.Header.Set("X-Music-Token", "tk123")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"coverId":"cv-1"`) {
+			t.Fatalf("上传响应异常: %d %s", rec.Code, rec.Body.String())
+		}
+		if !bytes.Equal(got, img) {
+			t.Errorf("上游收到的不是图片字节:\n got=%q\nwant=%q", got, img)
+		}
+	})
+
+	t.Run("Web-浏览器原生multipart", func(t *testing.T) {
+		var got []byte
+		sock, cleanup := startFakeCoverUpstream(t, &got)
+		defer cleanup()
+		h := mobileAPIHandler(newUpstreamTransport(sock))
+
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		pw, err := mw.CreateFormFile("file", "cover.png")
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		_, _ = pw.Write(img)
+		_ = mw.Close()
+
+		req := httptest.NewRequest("POST", base+"/media/cover/playlist/upload", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Music-Token", "tk123")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"coverId":"cv-1"`) {
+			t.Fatalf("上传响应异常: %d %s", rec.Code, rec.Body.String())
+		}
+		if !bytes.Equal(got, img) {
+			t.Errorf("上游收到的不是图片字节:\n got=%q\nwant=%q", got, img)
+		}
+	})
+
+	t.Run("非法multipart被拒", func(t *testing.T) {
+		var got []byte
+		sock, cleanup := startFakeCoverUpstream(t, &got)
+		defer cleanup()
+		h := mobileAPIHandler(newUpstreamTransport(sock))
+
+		req := httptest.NewRequest("POST", base+"/media/cover/playlist/upload", strings.NewReader("not a multipart body"))
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=----X")
+		req.Header.Set("X-Music-Token", "tk123")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code == http.StatusOK {
+			t.Errorf("非法 body 竟被放行: %s", rec.Body.String())
+		}
+	})
 }

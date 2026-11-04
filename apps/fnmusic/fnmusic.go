@@ -24,7 +24,7 @@ const (
 	dbPath      = dbDir + "/music.db"          // 数据库文件（写死）
 	binName     = "trim-music"                 // 真正的服务二进制
 	socketPath  = "/var/run/trim_music.socket" // trim-music 监听的 unix socket（写死）
-	defaultPort = "8007"                       // 对外 HTTP 监听端口，可用 WEB_PORT 环境变量覆盖
+	defaultPort = "8007"                       // 对外 HTTP 监听端口，可用 FNMUSIC_WEB_PORT 环境变量覆盖
 )
 
 func main() {
@@ -82,13 +82,13 @@ func main() {
 	go seedDB(ctx, initSqlPath)
 
 	// 取代移植记录里的 caddy 反代：直接由 Go 监听 TCP 端口，把 HTTP 转发到 trim-music 的 unix socket，
-	// 并保留 caddy 的 header_up X-Real-IP / X-Forwarded-For 行为。端口可用 WEB_PORT 环境变量调整。
+	// 并保留 caddy 的 header_up X-Real-IP / X-Forwarded-For 行为。端口可用 FNMUSIC_WEB_PORT 环境变量调整。
 	// 同时挂载移动端高级 API 门面 /mobile/api/v1（见 mobile_api.go / MOBILE-API.md）。
-	WEB_PORT := os.Getenv("WEB_PORT")
-	if strings.TrimSpace(WEB_PORT) == "" {
-		WEB_PORT = defaultPort
+	FNMUSIC_WEB_PORT := os.Getenv("FNMUSIC_WEB_PORT")
+	if strings.TrimSpace(FNMUSIC_WEB_PORT) == "" {
+		FNMUSIC_WEB_PORT = defaultPort
 	}
-	go serveProxy(ctx, fmt.Sprintf(":%s", WEB_PORT), socketPath)
+	go serveProxy(ctx, fmt.Sprintf(":%s", FNMUSIC_WEB_PORT), socketPath)
 
 	pgid := trimMusic.Process.Pid
 	trimMusic.Cancel = func() error {

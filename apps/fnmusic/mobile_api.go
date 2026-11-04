@@ -22,11 +22,14 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -199,7 +202,7 @@ func mobileAPIHandler(tr *http.Transport) http.Handler {
 			writeMobile(w, http.StatusMethodNotAllowed, 405, "方法应为 POST", nil)
 			return
 		}
-		proxyRaw(w, r, tr, "/music/api/v1/static/cover/playlist", url.Values{})
+		handleCoverPlaylistUpload(w, r, tr)
 	})
 	// 歌单预置封面：/media/preset-cover/playlist/{n}.png
 	mux.Handle(base+"/media/preset-cover/playlist/", presetCoverHandler(tr))
@@ -581,6 +584,104 @@ func proxyRaw(w http.ResponseWriter, r *http.Request, tr *http.Transport, path s
 	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+// handleCoverPlaylistUpload 歌单封面上传：解析 multipart 后重建请求体转给上游。
+//
+// 必需这一步而不是 proxyRaw 直接透传：CapacitorHttp 开启后，App 里的 POST 会被 WebView 的 XHR
+// 补丁改派到原生通道，原生拼 multipart 时把文件字段内容写成 base64 文本（只解码了外层桥接
+// 消息，不还原 part 体），上游收到的就是 base64 字符串而非图片字节 → App 端上传的封面全废
+// （Web 端走浏览器原生 multipart，不经原生通道，所以只有 Web 正常）。前端因此改为手工拼
+// multipart，并给文件字段标 Content-Transfer-Encoding: base64；本层识别该标记、解码回二进制
+// 后重建标准 multipart 再转上游。无此标记的部件（Web 直传的原始字节）原样转发，两条链路互不影响。
+func handleCoverPlaylistUpload(w http.ResponseWriter, r *http.Request, tr *http.Transport) {
+	const maxUpload = 10 << 20 // 单文件上限 10MB（前端限制 5MB，这里留 base64 膨胀余量）
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeMobile(w, http.StatusBadRequest, 400, "请求体不是合法 multipart："+err.Error(), nil)
+		return
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for {
+		p, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			writeMobile(w, http.StatusBadRequest, 400, "解析 multipart 失败："+err.Error(), nil)
+			return
+		}
+		hdr := textproto.MIMEHeader{}
+		if cd := p.Header.Get("Content-Disposition"); cd != "" {
+			hdr.Set("Content-Disposition", cd)
+		}
+		if ct := p.Header.Get("Content-Type"); ct != "" {
+			hdr.Set("Content-Type", ct)
+		}
+		raw, err := io.ReadAll(io.LimitReader(p, maxUpload))
+		p.Close()
+		if err != nil {
+			writeMobile(w, http.StatusBadRequest, 400, "读取上传内容失败："+err.Error(), nil)
+			return
+		}
+		if strings.EqualFold(p.Header.Get("Content-Transfer-Encoding"), "base64") {
+			decoded, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(raw)), ""))
+			if err != nil {
+				writeMobile(w, http.StatusBadRequest, 400, "base64 内容解码失败："+err.Error(), nil)
+				return
+			}
+			raw = decoded
+		}
+		if len(raw) >= maxUpload {
+			writeMobile(w, http.StatusRequestEntityTooLarge, 413, "封面文件过大", nil)
+			return
+		}
+		pw, err := mw.CreatePart(hdr)
+		if err != nil {
+			writeMobile(w, http.StatusInternalServerError, 500, err.Error(), nil)
+			return
+		}
+		if _, err := pw.Write(raw); err != nil {
+			writeMobile(w, http.StatusInternalServerError, 500, err.Error(), nil)
+			return
+		}
+	}
+	if err := mw.Close(); err != nil {
+		writeMobile(w, http.StatusInternalServerError, 500, err.Error(), nil)
+		return
+	}
+
+	up, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://trim.music/music/api/v1/static/cover/playlist", bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		writeMobile(w, http.StatusInternalServerError, 500, err.Error(), nil)
+		return
+	}
+	copyAuthHeaders(r, up)
+	// copyAuthHeaders 会透传入站 Content-Type（旧 boundary），必须在其后覆盖为重建体的 boundary，
+	// 否则上游用错边界解析 → 读不到 file 字段。
+	up.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := tr.RoundTrip(up)
+	if err != nil {
+		writeMobile(w, http.StatusBadGateway, 502, "无法连接音乐服务", nil)
+		return
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		writeMobile(w, http.StatusBadGateway, 502, "读取上游响应失败", nil)
+		return
+	}
+	var ur upstreamResp
+	if err := json.Unmarshal(body, &ur); err != nil || ur.Code != 0 {
+		msg := "封面上传失败"
+		if err == nil && ur.Msg != "" {
+			msg = ur.Msg
+		}
+		writeMobile(w, http.StatusBadGateway, 502, msg, nil)
+		return
+	}
+	writeMobile(w, http.StatusOK, 0, "", ur.Data)
 }
 
 // copyAuthHeaders 构造发往上游的请求头：Cookie 已由 withToken 设进 r.Header，这里透传。

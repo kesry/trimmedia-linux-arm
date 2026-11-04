@@ -37,9 +37,9 @@ func main() {
 		MEDIA_DIR = "/vol1/1000"
 	}
 
-	WEB_PORT := os.Getenv("WEB_PORT")
-	if strings.TrimSpace(WEB_PORT) == "" {
-		WEB_PORT = "8005"
+	FNTV_WEB_PORT := os.Getenv("FNTV_WEB_PORT")
+	if strings.TrimSpace(FNTV_WEB_PORT) == "" {
+		FNTV_WEB_PORT = "8005"
 	}
 
 	dbDir := filepath.Join(BINPATH, "data/database")
@@ -55,7 +55,7 @@ func main() {
 
 	metaDir := filepath.Join(BINPATH, "data/@appmeta/trim.media")
 	args := []string{
-		fmt.Sprintf("--port=%s", WEB_PORT),
+		fmt.Sprintf("--port=%s", FNTV_WEB_PORT),
 		fmt.Sprintf("--static=%s", filepath.Join(BINPATH, "trim.media")),
 		"--trim-appname=trim.media",
 		"--trim-username=trim-media",

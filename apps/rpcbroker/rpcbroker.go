@@ -342,11 +342,6 @@ func main() {
 		MEDIA_DIR = VOLUMN_PATH
 	}
 
-	WEB_PORT := os.Getenv("WEB_PORT")
-	if strings.TrimSpace(WEB_PORT) == "" {
-		WEB_PORT = "8005"
-	}
-
 	s := NewServer(MEDIA_DIR, VOLUMN_PATH)
 
 	if MEDIA_DIR != VOLUMN_PATH {
