@@ -1,6 +1,6 @@
 services:
   trim-apps:
-    image: trim-apps:v1.0
+    image: trim-apps:v1.1
     container_name: trim-apps
     restart: always
     ports:
@@ -8,7 +8,7 @@ services:
       - "8007:8007"
     volumes:
       # 本地 ./vol1 挂载到容器内 /vol1/1000
-      - ./vol1:/vol1/1000
+      - ./vol1:/vol1
       - ./config/music:/var/apps/trim.music
       - ./config/fntv:/app/fntv/data
     environment:

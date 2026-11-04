@@ -21,8 +21,25 @@ RUN echo "deb http://deb.debian.org/debian bookworm-backports main" >> /etc/apt/
         gcc \
         xz-utils \
         upx-ucl \
+        libpixman-1-0 \
+        libxcb-shm0 \
+        libxcb1 \
+        libxcb-render0 \
+        libxrender1 \
+        libx11-6 \
+        libxext6 \
+        libbluray2 \
+        libcairo2 \
+        libdrm2 \
+        libmp3lame0 \
+        libmpg123-0t64 \
+        libnuma1 \
+        libogg0 \
+        libopenmpt0t64 \
+        libopus0 \
         zip \
         unzip \
+        sqlite3 wget libc6 libzmq5 \
     && rm -rf /var/lib/apt/lists/*
 
 # 安装 Go（请按需修改版本号）
@@ -43,8 +60,7 @@ WORKDIR /src
 # 拷贝全部源码
 COPY . .
 
-# 使用 make 构建（假设 Makefile 中有 build 目标）
-# 如果你有自定义目标，可改成 make release / make all 等
+# 使用 make 构建
 RUN make && mkdir -p /out/fnmusic /out/fntv /out/mediasrv /out/rpcbroker \
     && tar xzvf /src/out/fnmusic.tgz -C /out/fnmusic \
     && tar xzvf /src/out/fntv.tgz -C /out/fntv \
@@ -70,10 +86,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxext6 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /usr/trim/etc
-
-# 创建非 root 用户（更安全）
-RUN useradd -m -u 1000 trim
-
 
 WORKDIR /app
 
